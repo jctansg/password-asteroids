@@ -1,0 +1,18 @@
+{
+  "name": "Password Asteroids",
+  "short_name": "Pwd Asteroids",
+  "description": "A neon arcade typing shooter: asteroids encrypted with dangerous passwords hurtle toward Earth. Type each password exactly to crack and destroy it before it breaches — longer, more complex passwords score more.",
+  "start_url": "./",
+  "scope": "./",
+  "display": "standalone",
+  "background_color": "#000008",
+  "theme_color": "#000008",
+  "icons": [
+    {
+      "src": "icon.svg",
+      "sizes": "any",
+      "type": "image/svg+xml",
+      "purpose": "any"
+    }
+  ]
+}
