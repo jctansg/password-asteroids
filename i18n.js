@@ -14,8 +14,13 @@
 // The password word lists in app.js stay English in every language: they are
 // the strings the player has to type, not UI copy.
 
+/** Two-letter language code picked from <html lang>, defaulting to English. */
 const LANG = (document.documentElement.lang || 'en').slice(0, 2).toLowerCase();
 
+/**
+ * All UI string dictionaries, keyed by language code.
+ * Pure data — English (`en`) is the fallback for missing keys.
+ */
 const STR = {
   en: {
     'meta.title': 'Password Asteroids — type passwords to blast asteroids',
@@ -740,7 +745,14 @@ const STR = {
 
 const dict = STR[LANG] || STR.en;
 
-// Translate a key, substituting {name}-style placeholders from `vars`.
+/**
+ * Translate a key, substituting {name}-style placeholders from `vars`.
+ * Falls back to English when the active language lacks the key, then to
+ * the key itself so a missing string never renders blank.
+ * @param {string} key - dictionary key (e.g. 'hud.score')
+ * @param {Object.<string, *>} [vars] - values for {placeholder} substitution
+ * @returns {string} the translated, interpolated string
+ */
 export function t(key, vars) {
   let s = dict[key] !== undefined ? dict[key] : STR.en[key];
   if (s === undefined) s = key;
@@ -750,9 +762,12 @@ export function t(key, vars) {
   return s;
 }
 
-// Walk the DOM once and translate every element carrying a data-i18n*
-// attribute. Safe to call on DOMContentLoaded or at module evaluation —
-// module scripts run after the document is parsed.
+/**
+ * Walk the DOM once and translate every element carrying a data-i18n*
+ * attribute: data-i18n (textContent), data-i18n-html (innerHTML) and
+ * data-i18n-attr="attr:key;attr2:key2" (element attributes).
+ * Safe to call at module evaluation — module scripts run after parse.
+ */
 export function applyStaticI18n() {
   document.querySelectorAll('[data-i18n]').forEach(el => {
     el.textContent = t(el.getAttribute('data-i18n'));

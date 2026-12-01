@@ -23,12 +23,22 @@ let audioCtx = null;
 let musicNode = null;   // background drone/music
 let soundOn   = true;
 
+/**
+ * Lazily create and resume the shared AudioContext.
+ * Must be invoked from a user gesture at least once (autoplay policy).
+ * @returns {AudioContext}
+ */
 function getACtx() {
   if (!audioCtx) audioCtx = new (window.AudioContext || window.webkitAudioContext)();
   if (audioCtx.state === 'suspended') audioCtx.resume();
   return audioCtx;
 }
 
+/**
+ * Enable or disable all sound. Turning off stops the music immediately;
+ * turning on restarts the drone only if a game is in progress.
+ * @param {boolean} on
+ */
 function toggleSound(on) {
   soundOn = on;
   if (!on) stopMusic();
@@ -37,6 +47,11 @@ function toggleSound(on) {
 
 // ── Synthesised background music ─────────────────────────
 // Pulsing arpeggiated drone — 3 oscillators, LFO modulation
+/**
+ * Start the background music: bass arp loop + shimmering pad through a
+ * generated-impulse reverb. No-op when sound is off. Safe to call twice
+ * (stops any previous music first).
+ */
 function startMusic() {
   if (!soundOn) return;
   stopMusic();
@@ -64,6 +79,10 @@ function startMusic() {
   const stepTime  = 0.8; // seconds per note
   const nodes = [];
 
+  /**
+   * Schedule one bar of bass arp notes starting at AudioContext time `startT`.
+   * @param {number} startT - absolute audio time of the first note
+   */
   function scheduleArp(startT) {
     bassNotes.forEach((freq, i) => {
       const t0 = startT + i * stepTime;
@@ -108,6 +127,10 @@ function startMusic() {
   // Schedule bass arp loop
   let nextLoop = ac.currentTime;
   const totalBarTime = bassNotes.length * stepTime;
+  /**
+   * Self-rescheduling scheduler tick: keeps ~2s of notes queued ahead so
+   * the 400ms interval can't underrun. Re-arms via setTimeout each pass.
+   */
   function schedulerTick() {
     if (!musicNode || musicNode._stopped) return;
     while (nextLoop < ac.currentTime + 2.0) {
@@ -122,6 +145,10 @@ function startMusic() {
   schedulerTick();
 }
 
+/**
+ * Fade out and stop all music nodes and clear the scheduler timer.
+ * Safe to call when nothing is playing (no-op).
+ */
 function stopMusic() {
   if (!musicNode) return;
   musicNode._stopped = true;
@@ -135,6 +162,10 @@ function stopMusic() {
 }
 
 // ── Sound effects ─────────────────────────────────────────
+/**
+ * Short filtered sawtooth 'pew' for each laser beam fired.
+ * No-op when sound is off.
+ */
 function sfxLaser() {
   if (!soundOn) return;
   const ac = getACtx();
@@ -153,6 +184,10 @@ function sfxLaser() {
   osc.start(); osc.stop(ac.currentTime + 0.15);
 }
 
+/**
+ * Brief sine blip confirming a correctly typed character.
+ * No-op when sound is off.
+ */
 function sfxKeyHit() {
   if (!soundOn) return;
   const ac = getACtx();
@@ -167,6 +202,12 @@ function sfxKeyHit() {
   osc.start(); osc.stop(ac.currentTime + 0.08);
 }
 
+/**
+ * Explosion for a destroyed asteroid: white-noise burst plus a low
+ * pitch-sweep. Bigger point values get a deeper, lower boom.
+ * No-op when sound is off.
+ * @param {number} pts - point value of the destroyed tier (drives pitch)
+ */
 function sfxExplode(pts) {
   if (!soundOn) return;
   const ac = getACtx();
@@ -200,6 +241,10 @@ function sfxExplode(pts) {
   osc.start(); osc.stop(ac.currentTime + 0.32);
 }
 
+/**
+ * Descending square-wave buzz for a wrong key or missed target.
+ * No-op when sound is off.
+ */
 function sfxMiss() {
   if (!soundOn) return;
   const ac = getACtx();
@@ -214,6 +259,10 @@ function sfxMiss() {
   osc.start(); osc.stop(ac.currentTime + 0.12);
 }
 
+/**
+ * Triple-beep breach alarm when an asteroid reaches the defence line.
+ * No-op when sound is off.
+ */
 function sfxBreachAlarm() {
   if (!soundOn) return;
   const ac = getACtx();
@@ -240,6 +289,11 @@ let CW, CH;
 
 const stars = [];
 
+/**
+ * Resize the canvas backing store to its CSS box (capped at 2× DPR so
+ * high-density screens stay crisp without over-allocating), then
+ * regenerate the starfield for the new dimensions.
+ */
 function fit() {
   const rect = CV.getBoundingClientRect();
   const dpr  = Math.min(window.devicePixelRatio || 1, 2);
@@ -273,13 +327,23 @@ const PAIRS  = [['Blue','Bird'],['Star','Gate'],['Fire','Wall'],['Dark','Moon'],
 const SYM = '!@#$%^&*-_+=';
 const NUM = '0123456789';
 
+/** @param {any[]} a - non-empty array @returns {any} a random element */
 const rnd  = a => a[Math.floor(Math.random()*a.length)];
+/** @param {string} s - string to sample @returns {string} a random character */
 const rndC = s => s[Math.floor(Math.random()*s.length)];
+/** @param {string} s @returns {string} same characters, randomly reordered (non-cryptographic) */
 const shuf = s => s.split('').sort(()=>Math.random()-.5).join('');
+/** @param {string} s @returns {string} copy with first character uppercased */
 const cap  = s => s[0].toUpperCase()+s.slice(1);
 
 // Difficulty rises with wave level: each Rock picks a password tier
 // within a band that widens as gLevel grows, so early waves stay easy.
+/**
+ * Generate a password for a tier level; complexity escalates with `lv`
+ * (1 = common word … 6+ = longest, mixed-case/symbol-heavy scramble).
+ * @param {number} lv - password tier (TIERS index)
+ * @returns {string} the password the player must type
+ */
 function genPw(lv) {
   switch(lv) {
     case 1: return rnd(COMMON);
@@ -327,6 +391,13 @@ fit(); // must come after stars[] is declared
 // ═══════════════════════════════════════════════════════════
 // A laser is fired each time the player types a correct character.
 // It travels from the turret to the asteroid, then fades.
+/**
+ * Spawn a laser beam effect from the bottom turret to an asteroid and
+ * play the laser sfx. `life` counts down each frame for fading.
+ * @param {number} tx - target x (canvas px)
+ * @param {number} ty - target y (canvas px)
+ * @param {string} col - neon colour hex used for the glow
+ */
 function fireLaser(tx, ty, col) {
   const turretX = CW / 2;
   const turretY = CH - Math.floor(CH * .025) - 2;
@@ -340,11 +411,19 @@ function fireLaser(tx, ty, col) {
   sfxLaser();
 }
 
+/**
+ * Advance every live laser's `life` by its `decay` and drop finished beams.
+ * Called once per frame.
+ */
 function tickLasers() {
   lasers = lasers.filter(l => l.life > 0);
   lasers.forEach(l => l.life -= l.decay);
 }
 
+/**
+ * Render all live lasers: white core, coloured outer glow, and an impact
+ * flash dot at the asteroid end. Alpha scales with remaining `life`.
+ */
 function drawLasers() {
   lasers.forEach(l => {
     const a = Math.max(0, l.life);
@@ -381,6 +460,11 @@ function drawLasers() {
 // ASTEROID
 // ═══════════════════════════════════════════════════════════
 class Rock {
+  /**
+   * Create a password asteroid: picks a password tier inside a band scaled
+   * by `gLevel`, generates its password, and spawns it above the screen
+   * with random drift, spin, jagged polygon vertices and crack markers.
+   */
   constructor() {
     // Choose a password tier inside a level-scaled band
     // (e.g. level 10 can spawn any tier; level 1 stays common/simple).
@@ -406,6 +490,10 @@ class Rock {
     });
     this.cks = Array.from({length:6},()=>({a:Math.random()*Math.PI*2, l:Math.random()*.35+.15}));
   }
+  /**
+   * Advance one frame: fall, drift sideways (soft-bouncing off the screen
+   * edges), rotate, and decay the hit-shake offset.
+   */
   update() {
     this.x+=this.vx; this.y+=this.vy; this.ang+=this.spn;
     const m=this.sz+8;
@@ -413,6 +501,11 @@ class Rock {
     if(this.x>CW-m&&this.vx>0) this.vx*=-.6;
     if(this.shk>0) this.shk*=.8;
   }
+  /**
+   * Render the asteroid: glowing jagged polygon with a radial gradient,
+   * white crack marks for typed progress, then the tier badge and the
+   * per-character password label. Targeted rocks get extra glow.
+   */
   draw() {
     const iT=this===target;
     const sx=this.x+(this.shk>.5?(Math.random()-.5)*this.shk*2:0);
@@ -445,6 +538,12 @@ class Rock {
     this._badge(sx, sy-this.sz-7, iT);
     this._label(sx, sy, iT);
   }
+  /**
+   * Draw the difficulty-tier badge just above the asteroid.
+   * @param {number} x - badge centre x
+   * @param {number} y - badge baseline y
+   * @param {boolean} iT - true when this rock is the current typing target
+   */
   _badge(x,y,iT) {
     const fs=Math.max(7,Math.floor(CW*.009));
     ctx.save(); ctx.textAlign='center';
@@ -453,6 +552,14 @@ class Rock {
     ctx.shadowColor=this.cfg.col; ctx.shadowBlur=iT?8:0;
     ctx.fillText(t(this.cfg.label).toUpperCase(),x,y); ctx.restore();
   }
+  /**
+   * Draw the password as per-character glyphs inside the rock, auto-fitting
+   * the font to canvas width and password length. Typed chars turn green,
+   * the next char pulses yellow on the target, the rest stay dim.
+   * @param {number} cx - rock centre x
+   * @param {number} cy - rock centre y
+   * @param {boolean} iT - true when this rock is the current typing target
+   */
   _label(cx,cy,iT) {
     const pw=this.pw;
     const fs=Math.max(9,Math.min(Math.floor(CW/55), Math.floor(CW*1.6/pw.length/10)));
@@ -472,12 +579,21 @@ class Rock {
     }
     ctx.shadowBlur=0; ctx.textAlign='left'; ctx.textBaseline='alphabetic';
   }
+  /** @returns {boolean} true once the asteroid has fallen fully below the screen */
   gone() { return this.y>CH+100; }
 }
 
 // ═══════════════════════════════════════════════════════════
 // PARTICLES
 // ═══════════════════════════════════════════════════════════
+/**
+ * Spawn an explosion at (x,y): `n` spark particles plus 10 printable-symbol
+ * "shrapnel" glyphs that drift upward for extra juice.
+ * @param {number} x - centre x
+ * @param {number} y - centre y
+ * @param {string} col - particle colour hex
+ * @param {number} [n=45] - number of spark particles
+ */
 function boom(x,y,col,n=45) {
   for(let i=0;i<n;i++){
     const a=Math.random()*Math.PI*2, s=1+Math.random()*6;
@@ -488,10 +604,19 @@ function boom(x,y,col,n=45) {
       life:1,decay:.022,sz:2,col:'#fff',txt:true,ch:String.fromCharCode(33+Math.floor(Math.random()*60))});
   // The 10 txt particles are printable-symbol "shrapnel" for extra juice.
 }
+/**
+ * Advance every particle one frame: velocity, light gravity pull,
+ * air drag, and life decay; expired particles are dropped.
+ * Called once per frame.
+ */
 function tickParts() {
   parts=parts.filter(p=>p.life>0);
   parts.forEach(p=>{p.x+=p.vx;p.y+=p.vy;p.vy+=.09;p.vx*=.97;p.life-=p.decay;});
 }
+/**
+ * Render all live particles with alpha scaled to remaining life —
+ * shrapnel glyphs as text, sparks as shrinking glowing dots.
+ */
 function drawParts() {
   parts.forEach(p=>{
     ctx.globalAlpha=Math.max(0,p.life);
@@ -516,6 +641,10 @@ function drawParts() {
 const inp   = document.getElementById('inp');
 const kbBtn = document.getElementById('kbBtn');
 
+/**
+ * Focus the hidden text input to summon the on-screen keyboard (mobile).
+ * Clears stale input and marks the keyboard-toggle button active.
+ */
 function openKb() {
   inp.value=''; inp.removeAttribute('readonly'); inp.focus();
   kbBtn.classList.add('active');
@@ -543,13 +672,24 @@ CV.addEventListener('pointerdown', ()=>{
   if(state==='playing'&&isMobile()) openKb();
 });
 
+/** @returns {boolean} true on touch-primary devices (no hover capability) */
 const isMobile = ()=>window.matchMedia('(hover:none) and (pointer:coarse)').matches;
 
+/**
+ * Drop the current typing target and reset progress (Backspace/Escape).
+ */
 function clearTarget() {
   if(target){target.ok=0;target=null;}
   typed=''; inp.value=''; syncUI();
 }
 
+/**
+ * Process one typed character. With no target, picks the lowest on-screen
+ * rock whose password starts with `ch`. Correct chars advance the target
+ * (firing a laser per char); completing the password scores and destroys
+ * it. A wrong char resets all progress on the current target.
+ * @param {string} ch - single character (modifier keys already filtered out)
+ */
 function handleChar(ch) {
   if(state!=='playing'||ch.length!==1) return;
 
@@ -592,6 +732,11 @@ function handleChar(ch) {
 // ═══════════════════════════════════════════════════════════
 // UI SYNC
 // ═══════════════════════════════════════════════════════════
+/**
+ * Push score, wave, lives and the type-buffer hint into the HUD DOM.
+ * Lives render as heart glyphs; buffer shows typed chars, a cursor on the
+ * target, or a contextual hint.
+ */
 function syncUI() {
   document.getElementById('elScore').textContent=score;
   document.getElementById('elWave').textContent=gLevel;
@@ -603,6 +748,11 @@ function syncUI() {
 // ═══════════════════════════════════════════════════════════
 // GAME CONTROL
 // ═══════════════════════════════════════════════════════════
+/**
+ * Reset all game state and start a fresh run: hides the overlay, clears
+ * entities, (re)starts music and the RAF loop. On mobile, summons the
+ * keyboard once the overlay has finished hiding.
+ */
 function startGame() {
   if(rafId){cancelAnimationFrame(rafId);rafId=null;}
   document.getElementById('overlay').style.display='none';
@@ -617,6 +767,11 @@ function startGame() {
   rafId=requestAnimationFrame(loop);
 }
 
+/**
+ * Lose a life to a breach: plays the alarm, spawns a red explosion and
+ * shakes the screen. Ends the game when lives hit zero. Guarded by
+ * `dyingThisFrame` so multiple breaches in one frame cost only one life.
+ */
 function die() {
   if(dyingThisFrame) return;
   dyingThisFrame=true;
@@ -627,6 +782,11 @@ function die() {
   if(lives<=0) over();
 }
 
+/**
+ * Game over: stops music, shows the win (score ≥ 500) or fail overlay with
+ * the final score, syncs sound toggles, and restarts the starfield loop
+ * behind the overlay.
+ */
 function over() {
   state='gameover';
   stopMusic();
@@ -649,6 +809,11 @@ function over() {
 // ═══════════════════════════════════════════════════════════
 // MAIN LOOP
 // ═══════════════════════════════════════════════════════════
+/**
+ * Main game frame (via requestAnimationFrame): scales the wave with score,
+ * spawns rocks, updates entities, renders the scene, then re-queues itself.
+ * Exits early if the state leaves 'playing'.
+ */
 function loop() {
   rafId=null;
   if(state!=='playing') return;
@@ -743,6 +908,10 @@ function loop() {
 // ═══════════════════════════════════════════════════════════
 // MENU STARFIELD
 // ═══════════════════════════════════════════════════════════
+/**
+ * Ambient starfield loop for the menu and game-over screens; draws only
+ * twinkling stars. Exits early once a game starts ('playing').
+ */
 function menuLoop() {
   rafId=null;
   if(state!=='menu'&&state!=='gameover') return;
@@ -783,6 +952,10 @@ if (langSelect) {
   const langFull = langBtn.querySelector('.lang-full');
   const langCode = langBtn.querySelector('.lang-code');
   const curFile = location.pathname.split('/').pop() || 'index.html';
+  /**
+   * Highlight the language item matching the current HTML file and sync the
+   * button's full-name/code labels.
+   */
   const markLang = () => {
     langItems.forEach(li => {
       const on = li.dataset.value === curFile;
@@ -790,6 +963,7 @@ if (langSelect) {
       if (on) { langFull.textContent = li.dataset.full; langCode.textContent = li.dataset.code; }
     });
   };
+  /** Hide the language dropdown and reset the button's aria state. */
   const closeLang = () => { langMenu.hidden = true; langBtn.setAttribute('aria-expanded', 'false'); };
   markLang();
   langBtn.addEventListener('click', e => {
@@ -804,6 +978,10 @@ if (langSelect) {
 }
 
 /* ---------- Share ---------- */
+/**
+ * Share the current page: native share sheet when available, otherwise
+ * copy the URL to the clipboard. User-cancelled sheets are ignored.
+ */
 async function sharePage(){
   const data = { title: document.title, url: location.href };
   try {
@@ -822,6 +1000,7 @@ const contactForm = document.getElementById('contactForm');
 const contactStatus = document.getElementById('contactStatus');
 const cfSend = document.getElementById('cfSend');
 
+/** Hide the contact dialog sheet. */
 function closeContact(){ if (contactSheet) contactSheet.hidden = true; }
 contactBtns.forEach(btn => btn.addEventListener('click', () => {
   if (!contactSheet) return;
@@ -833,9 +1012,18 @@ contactBtns.forEach(btn => btn.addEventListener('click', () => {
 document.querySelectorAll('[data-close-contact]').forEach(el => el.addEventListener('click', closeContact));
 document.addEventListener('keydown', e => { if (e.key === 'Escape' && contactSheet && !contactSheet.hidden) closeContact(); });
 
+/**
+ * Validate the contact form and POST it to the contact endpoint.
+ * Shows inline status messages; disables the send button while in flight.
+ */
 if (contactForm) contactForm.addEventListener('submit', async ev => {
   ev.preventDefault();
   if (cfSend.disabled) return;
+  /**
+   * Show a status line in the contact form.
+   * @param {string} msg - message text (already translated via t())
+   * @param {boolean} ok - true renders green, false red
+   */
   const status = (msg, ok) => {
     contactStatus.hidden = false;
     contactStatus.textContent = msg;
